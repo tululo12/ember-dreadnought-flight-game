@@ -1,7 +1,9 @@
-// EMBER DREADNOUGHT entrypoint: stage the playable game and its four
-// screenshots into the grader output directory, then seal the bundle
-// with the make.fun dossier built by the vendored library.
-import { cpSync, mkdirSync, writeFileSync, chmodSync, readdirSync } from 'node:fs';
+// EMBER DREADNOUGHT entrypoint (v5 rescue): stage the playable game and
+// its four screenshots into the grader output directory, then seal the
+// bundle with the make.fun dossier built by the vendored library.
+// v5 fixes the v4 run_completes rejection: staged directories must keep
+// their execute bit or the grader cannot descend into game/src.
+import { cpSync, mkdirSync, writeFileSync, chmodSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier } from './vendor/makefun-game.ts';
@@ -21,9 +23,17 @@ function stageTree(name: string): void {
   cpSync(from, to, { recursive: true, force: true });
 }
 
-// Make staged files readable without ever touching the output root
-// itself: only the contents we just wrote, and only best-effort.
-function relaxContents(dir: string): void {
+// Make the staged tree readable without ever touching the output root
+// itself. Directories get 0o755 (read + execute, so any reader can
+// descend into game/src), files get 0o644, recursively, best-effort.
+// v4 chmodded every child of game/ to 0o644, which stripped the execute
+// bit from game/src and made game/src/game.js unreachable in the grader.
+function relaxTree(dir: string): void {
+  try {
+    chmodSync(dir, 0o755);
+  } catch {
+    // A read-only staged directory is fine if it is already traversable.
+  }
   let names: string[] = [];
   try {
     names = readdirSync(dir);
@@ -33,9 +43,13 @@ function relaxContents(dir: string): void {
   for (const name of names) {
     const path = join(dir, name);
     try {
-      chmodSync(path, 0o644);
+      if (statSync(path).isDirectory()) {
+        relaxTree(path);
+      } else {
+        chmodSync(path, 0o644);
+      }
     } catch {
-      // A read-only staged file is fine; the dossier still seals it.
+      // Best-effort only: a staged file that refuses chmod still seals.
     }
   }
 }
@@ -43,8 +57,8 @@ function relaxContents(dir: string): void {
 mkdirSync(outDir, { recursive: true });
 stageTree('game');
 stageTree('screenshots');
-relaxContents(join(outDir, 'game'));
-relaxContents(join(outDir, 'screenshots'));
+relaxTree(join(outDir, 'game'));
+relaxTree(join(outDir, 'screenshots'));
 
 // Seal exactly what was staged, under the bounty's published caps:
 // four screenshots of at most 256 KiB each and a bounded source text.
@@ -54,5 +68,11 @@ const dossier = buildDossier(outDir, {
   game_max_files: 993,
   game_max_bytes: 50331648,
 });
-writeFileSync(join(outDir, 'dossier.json'), dossier);
+const dossierPath = join(outDir, 'dossier.json');
+writeFileSync(dossierPath, dossier);
+try {
+  chmodSync(dossierPath, 0o644);
+} catch {
+  // The dossier is already written; its mode is only a courtesy.
+}
 console.log(`ember-dreadnought: staged game + screenshots, dossier ${dossier.length} bytes -> ${outDir}`);
